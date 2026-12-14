@@ -8,6 +8,7 @@ pub mod cli;
 pub mod dns;
 pub mod issuers;
 pub mod net;
+pub mod proxy;
 pub mod report;
 pub mod target;
 pub mod time;

@@ -2,7 +2,8 @@
 
 use crate::dns::{self, Answer, Lookup};
 use crate::issuers::{self, Verdict};
-use crate::net;
+use crate::net::{self, Tunnel};
+use crate::proxy::{self, Choice, Discovery, Setting, Via};
 use crate::report::{Check, PathResult, Report, Status, TargetResult};
 use crate::target::Target;
 use crate::time;
@@ -18,26 +19,119 @@ pub struct Settings {
     pub trusted: Vec<String>,
     /// Where to write certificates a box in the middle presents.
     pub save_certs: Option<PathBuf>,
+    pub proxy: Choice,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { timeout: Duration::from_secs(8), trusted: Vec::new(), save_certs: None }
+        Settings { timeout: Duration::from_secs(8), trusted: Vec::new(), save_certs: None, proxy: Choice::Discover }
     }
 }
 
 pub fn run(targets: &[Target], s: &Settings) -> Report {
     let mut report = Report::new();
+    let discovery = match s.proxy {
+        Choice::Discover => proxy::discover(s.timeout),
+        _ => Discovery::default(),
+    };
+    report.notes = discovery.lines.clone();
     for t in targets {
-        let mut path = PathResult { via: "direct".into(), note: "no proxy".into(), checks: Vec::new() };
-        if let Some(mut stream) = direct(t, s, &mut path.checks) {
-            if t.tls {
-                tls_checks(t, &mut stream, s, &mut path.checks);
+        let mut paths = Vec::new();
+        for route in proxy::routes(&t.host, t.tls, &discovery, &s.proxy) {
+            let mut path = PathResult { via: route.label(), note: route.note.clone(), checks: Vec::new() };
+            let stream = match &route.via {
+                Via::Direct => direct(t, s, &mut path.checks),
+                Via::Proxy(p) => through_proxy(t, p, s, &mut path.checks),
+            };
+            if let Some(mut stream) = stream {
+                if t.tls {
+                    tls_checks(t, &mut stream, s, &mut path.checks);
+                }
             }
+            paths.push(path);
         }
-        report.targets.push(TargetResult { name: t.name.clone(), host: t.host.clone(), port: t.port, paths: vec![path] });
+        report.targets.push(TargetResult { name: t.name.clone(), host: t.host.clone(), port: t.port, paths });
     }
     report
+}
+
+/// Opens a tunnel to the target through the proxy. The proxy looks the
+/// target's name up itself, so local DNS does not matter on this route.
+fn through_proxy(t: &Target, p: &Setting, s: &Settings, checks: &mut Vec<Check>) -> Option<TcpStream> {
+    let proxy = &p.url;
+    if proxy.scheme != "http" {
+        checks.push(Check::new(
+            "proxy",
+            Status::Skip,
+            "proxy.unsupported",
+            format!("{} proxies are not tested by this check; only http:// proxies are", proxy.scheme),
+        ));
+        return None;
+    }
+    let answer = dns::system(&proxy.host, s.timeout);
+    let ips = match answer.lookup {
+        Lookup::Found(ips) => ips,
+        Lookup::NotFound(why) => {
+            checks.push(Check::new("proxy", Status::Fail, "proxy.dns", format!("the proxy's name {} does not resolve ({why})", proxy.host)));
+            return None;
+        }
+        Lookup::TimedOut => {
+            checks.push(Check::new("proxy", Status::Fail, "proxy.dns", format!("no DNS answer for the proxy's name {}", proxy.host)));
+            return None;
+        }
+    };
+    let started = std::time::Instant::now();
+    let conn = match net::connect_any(&ips, proxy.port, s.timeout) {
+        Ok(c) => c,
+        Err(failed) => {
+            let why = failed.first().map(|(a, w)| format!("{a} {w}")).unwrap_or_default();
+            checks.push(Check::new("proxy", Status::Fail, "proxy.unreachable", format!("can't reach the proxy: {why}")));
+            return None;
+        }
+    };
+    match net::connect_tunnel(conn.stream, proxy, &t.host, t.port, s.timeout) {
+        Tunnel::Open(stream) => {
+            checks.push(Check::new(
+                "proxy",
+                Status::Ok,
+                "proxy.ok",
+                format!("tunnel to {}:{} opened ({})", t.host, t.port, time::short(started.elapsed())),
+            ));
+            Some(stream)
+        }
+        Tunnel::Auth { sent_credentials: true, .. } => {
+            checks.push(Check::new("proxy", Status::Fail, "proxy.badauth", "turned down the user name and password in the proxy address (407)"));
+            None
+        }
+        Tunnel::Auth { schemes, .. } => {
+            let windows = schemes.iter().any(|s| matches!(s.to_ascii_lowercase().as_str(), "ntlm" | "negotiate" | "kerberos"));
+            let offered = if schemes.is_empty() { "no scheme named".to_string() } else { schemes.join(", ") };
+            let (code, detail) = if windows {
+                ("proxy.auth.windows", format!("asks for Windows sign-in ({offered}), which most AI SDKs can't do"))
+            } else {
+                ("proxy.auth", format!("asks for a user name and password ({offered})"))
+            };
+            checks.push(Check::new("proxy", Status::Fail, code, detail));
+            None
+        }
+        Tunnel::Refused { status, line, title } => {
+            let title = title.map(|t| format!(", page \"{t}\"")).unwrap_or_default();
+            let (code, meaning) = match status {
+                502..=504 => ("proxy.upstream", "the proxy could not reach the site itself"),
+                _ => ("proxy.blocked", "its policy blocks this site"),
+            };
+            checks.push(Check::new("proxy", Status::Fail, code, format!("refused the tunnel: {line}{title}: {meaning}")));
+            None
+        }
+        Tunnel::NotHttp(first) => {
+            checks.push(Check::new("proxy", Status::Fail, "proxy.nothttp", format!("{} did not answer as an HTTP proxy (\"{first}\")", proxy.authority())));
+            None
+        }
+        Tunnel::Failed(why) => {
+            checks.push(Check::new("proxy", Status::Fail, "proxy.failed", format!("the tunnel request failed: {why}")));
+            None
+        }
+    }
 }
 
 /// Name lookup and a TCP connection straight to the target.
