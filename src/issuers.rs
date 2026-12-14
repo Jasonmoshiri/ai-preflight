@@ -130,18 +130,20 @@ const PUBLIC: &[&str] = &[
     "naver",
 ];
 
-/// Judges the issuer of the first certificate in the chain.
+/// Judges the issuer of the first certificate in the chain. Names given with
+/// --trust-issuer count as public, even if a list says otherwise.
 pub fn judge(issuer: &Name, trusted: &[String]) -> Verdict {
     let cn = issuer.cn.clone().unwrap_or_default().to_lowercase();
     let org = issuer.org.clone().unwrap_or_default().to_lowercase();
     let both = format!("{cn} {org}");
+    // What the person running the check says wins over the built-in lists.
+    if trusted.iter().any(|t| !t.trim().is_empty() && both.contains(&t.trim().to_lowercase())) {
+        return Verdict::Public;
+    }
     for (needle, vendor) in INSPECTION {
         if both.contains(needle) {
             return Verdict::Inspection(vendor);
         }
-    }
-    if trusted.iter().any(|t| !t.trim().is_empty() && both.contains(&t.trim().to_lowercase())) {
-        return Verdict::Public;
     }
     // The organization says who runs the CA; fall back to the common name.
     let key = if org.is_empty() { &cn } else { &org };
