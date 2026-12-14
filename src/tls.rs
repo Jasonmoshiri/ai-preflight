@@ -262,7 +262,7 @@ fn push_ext(out: &mut Vec<u8>, typ: u16, data: &[u8]) {
 }
 
 /// 32 unpredictable bytes from the standard library's randomly keyed hasher.
-fn random32() -> [u8; 32] {
+pub fn random32() -> [u8; 32] {
     let mut out = [0u8; 32];
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     for (i, chunk) in out.chunks_mut(8).enumerate() {

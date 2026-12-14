@@ -26,6 +26,7 @@ Options:
   --target URL       also check this host, e.g. https://gateway.example.com (repeatable)
   --proxy URL        test only this proxy, e.g. http://user:pass@proxy:8080
   --proxy none       test only the direct route
+  --dns IP[:PORT]    ask this DNS server directly instead of the system resolver
   --timeout SECS     time limit for each step (default: 8)
   --trust-issuer NAME
                      count this certificate issuer as a public CA (repeatable)
@@ -55,6 +56,12 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
             "--timeout" => settings.timeout = seconds(&value(&mut it, &arg)?)?,
             "--trust-issuer" => settings.trusted.push(value(&mut it, &arg)?),
             "--save-certs" => settings.save_certs = Some(value(&mut it, &arg)?.into()),
+            "--dns" => {
+                let v = value(&mut it, &arg)?;
+                let (host, port) = crate::url::split_host_port(&v, 53).ok_or_else(|| format!("--dns takes IP[:PORT], not {v}"))?;
+                let ip: std::net::IpAddr = host.parse().map_err(|_| format!("--dns takes an IP address, not {host}"))?;
+                settings.dns = Some(std::net::SocketAddr::new(ip, port));
+            }
             "--proxy" => {
                 let v = value(&mut it, &arg)?;
                 settings.proxy = if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("direct") {

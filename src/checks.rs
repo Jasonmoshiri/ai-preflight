@@ -9,7 +9,7 @@ use crate::target::Target;
 use crate::time;
 use crate::tls::{self, Outcome, ServerHello};
 use crate::x509::{self, Cert};
-use std::net::{IpAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,11 +20,13 @@ pub struct Settings {
     /// Where to write certificates a box in the middle presents.
     pub save_certs: Option<PathBuf>,
     pub proxy: Choice,
+    /// Ask this DNS server instead of the system resolver.
+    pub dns: Option<SocketAddr>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { timeout: Duration::from_secs(8), trusted: Vec::new(), save_certs: None, proxy: Choice::Discover }
+        Settings { timeout: Duration::from_secs(8), trusted: Vec::new(), save_certs: None, proxy: Choice::Discover, dns: None }
     }
 }
 
@@ -68,7 +70,7 @@ fn through_proxy(t: &Target, p: &Setting, s: &Settings, checks: &mut Vec<Check>)
         ));
         return None;
     }
-    let answer = dns::system(&proxy.host, s.timeout);
+    let answer = resolve(&proxy.host, s);
     let ips = match answer.lookup {
         Lookup::Found(ips) => ips,
         Lookup::NotFound(why) => {
@@ -134,9 +136,16 @@ fn through_proxy(t: &Target, p: &Setting, s: &Settings, checks: &mut Vec<Check>)
     }
 }
 
+pub fn resolve(host: &str, s: &Settings) -> Answer {
+    match s.dns {
+        Some(server) => dns::ask(server, host, s.timeout),
+        None => dns::system(host, s.timeout),
+    }
+}
+
 /// Name lookup and a TCP connection straight to the target.
 fn direct(t: &Target, s: &Settings, checks: &mut Vec<Check>) -> Option<TcpStream> {
-    let answer = dns::system(&t.host, s.timeout);
+    let answer = resolve(&t.host, s);
     let ips = lookup_check(t, &answer, s, checks)?;
     match net::connect_any(&ips, t.port, s.timeout) {
         Ok(c) => {
