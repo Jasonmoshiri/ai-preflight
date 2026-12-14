@@ -5,13 +5,16 @@
 
 pub mod checks;
 pub mod cli;
+pub mod curl;
 pub mod dns;
 pub mod issuers;
 pub mod net;
 pub mod proxy;
 pub mod report;
+pub mod sha1;
 pub mod target;
 pub mod time;
 pub mod tls;
 pub mod url;
+pub mod websocket;
 pub mod x509;

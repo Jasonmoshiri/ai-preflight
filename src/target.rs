@@ -19,8 +19,8 @@ pub struct Target {
     pub host: String,
     pub port: u16,
     pub tls: bool,
-    /// Path of the provider's WebSocket endpoint, if it has one.
-    pub ws_path: Option<String>,
+    /// The WebSocket endpoint to try an upgrade on, if any.
+    pub ws: Option<Url>,
     pub api: Option<Api>,
     /// True for the providers built into the tool (their hosts are public, so
     /// a private address in DNS means something is answering in their place).
@@ -65,8 +65,9 @@ pub fn known_keys() -> Vec<&'static str> {
     BUILTIN.iter().map(|b| b.key).collect()
 }
 
-/// Builds the list to check from `--providers` keys and `--target` URLs.
-pub fn resolve(providers: &[String], extra: &[String]) -> Result<Vec<Target>, String> {
+/// Builds the list to check from `--providers` keys, `--target` URLs and
+/// `--ws-url` URLs (which join the target with the same host and port).
+pub fn resolve(providers: &[String], extra: &[String], ws_urls: &[String]) -> Result<Vec<Target>, String> {
     let mut out = Vec::new();
     for key in providers {
         let key = key.trim().to_ascii_lowercase();
@@ -83,7 +84,14 @@ pub fn resolve(providers: &[String], extra: &[String]) -> Result<Vec<Target>, St
             host: b.host.into(),
             port: 443,
             tls: true,
-            ws_path: b.ws_path.map(String::from),
+            ws: b.ws_path.map(|path| Url {
+                scheme: "wss".into(),
+                user: None,
+                pass: None,
+                host: b.host.into(),
+                port: 443,
+                path: path.into(),
+            }),
             api: Some(b.api),
             builtin: true,
         });
@@ -93,21 +101,41 @@ pub fn resolve(providers: &[String], extra: &[String]) -> Result<Vec<Target>, St
         if !matches!(url.scheme.as_str(), "https" | "http") {
             return Err(format!("--target takes an http:// or https:// address, not {text}"));
         }
-        out.push(Target {
-            key: url.host.clone(),
-            name: url.host.clone(),
-            host: url.host.clone(),
-            port: url.port,
-            tls: url.is_tls(),
-            ws_path: None,
-            api: None,
-            builtin: false,
-        });
+        custom(&mut out, &url);
+    }
+    for text in ws_urls {
+        let mut url = Url::parse(text, "wss")?;
+        url.scheme = match url.scheme.as_str() {
+            "https" | "wss" => "wss".into(),
+            "http" | "ws" => "ws".into(),
+            _ => return Err(format!("--ws-url takes a ws://, wss://, http:// or https:// address, not {text}")),
+        };
+        let i = custom(&mut out, &url);
+        out[i].ws = Some(url);
     }
     if out.is_empty() {
         return Err("nothing to check: give --providers or --target".into());
     }
     Ok(out)
+}
+
+/// Finds or adds the custom target for this URL's host and port.
+fn custom(out: &mut Vec<Target>, url: &Url) -> usize {
+    let tls = url.is_tls();
+    if let Some(i) = out.iter().position(|t| !t.builtin && t.host == url.host && t.port == url.port && t.tls == tls) {
+        return i;
+    }
+    out.push(Target {
+        key: url.host.clone(),
+        name: url.host.clone(),
+        host: url.host.clone(),
+        port: url.port,
+        tls,
+        ws: None,
+        api: None,
+        builtin: false,
+    });
+    out.len() - 1
 }
 
 #[cfg(test)]
@@ -117,15 +145,18 @@ mod tests {
     #[test]
     fn defaults_and_extra_targets() {
         let p: Vec<String> = DEFAULT_PROVIDERS.iter().map(|s| s.to_string()).collect();
-        let t = resolve(&p, &["http://gateway.example.test:8080".into()]).unwrap();
+        let t = resolve(&p, &["http://gateway.example.test:8080".into()], &["ws://gateway.example.test:8080/ws".into()]).unwrap();
         assert_eq!(t.len(), 4);
         assert_eq!(t[0].host, "api.openai.com");
         assert!(t[0].tls && t[0].builtin);
         assert_eq!((t[3].host.as_str(), t[3].port, t[3].tls, t[3].builtin), ("gateway.example.test", 8080, false, false));
+        assert_eq!(t[3].ws.as_ref().unwrap().path, "/ws");
+        assert_eq!(t[0].ws.as_ref().unwrap().display(), "wss://api.openai.com/v1/realtime?model=gpt-realtime");
+        assert!(t[1].ws.is_none());
     }
 
     #[test]
     fn rejects_unknown_provider() {
-        assert!(resolve(&["nope".into()], &[]).is_err());
+        assert!(resolve(&["nope".into()], &[], &[]).is_err());
     }
 }

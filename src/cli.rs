@@ -13,7 +13,8 @@ const HELP: &str = "\
 ai-preflight: will AI work on this network?
 
 Checks, for each AI provider: name lookup, connection, the proxy, whether a
-box in the middle replaces the certificate (TLS inspection), and HTTP/2.
+box in the middle replaces the certificate (TLS inspection), HTTP/2, and a
+WebSocket upgrade where the provider has a realtime API (no key needed).
 Reads the proxy both ways: HTTPS_PROXY (what apps and SDKs use) and the system
 setting (what browsers use), and tests each when they differ.
 Prints a report; exits 0 when everything passed, 1 when something needs fixing.
@@ -24,6 +25,7 @@ Usage:
 Options:
   --providers LIST   providers to check, comma-separated (default: openai,anthropic,google)
   --target URL       also check this host, e.g. https://gateway.example.com (repeatable)
+  --ws-url URL       also try a WebSocket upgrade here, e.g. wss://app.example.com/ws
   --proxy URL        test only this proxy, e.g. http://user:pass@proxy:8080
   --proxy none       test only the direct route
   --dns IP[:PORT]    ask this DNS server directly instead of the system resolver
@@ -38,6 +40,7 @@ Options:
 pub fn run(args: Vec<String>) -> Result<u8, String> {
     let mut providers: Vec<String> = target::DEFAULT_PROVIDERS.iter().map(|s| s.to_string()).collect();
     let mut extra = Vec::new();
+    let mut ws_urls = Vec::new();
     let mut settings = Settings::default();
 
     let mut it = split_equals(args).into_iter();
@@ -53,6 +56,7 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
             }
             "--providers" => providers = list(&value(&mut it, &arg)?),
             "--target" => extra.push(value(&mut it, &arg)?),
+            "--ws-url" => ws_urls.push(value(&mut it, &arg)?),
             "--timeout" => settings.timeout = seconds(&value(&mut it, &arg)?)?,
             "--trust-issuer" => settings.trusted.push(value(&mut it, &arg)?),
             "--save-certs" => settings.save_certs = Some(value(&mut it, &arg)?.into()),
@@ -74,7 +78,7 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
         }
     }
 
-    let targets = target::resolve(&providers, &extra)?;
+    let targets = target::resolve(&providers, &extra, &ws_urls)?;
     let report = checks::run(&targets, &settings);
     print!("{}", report::text(&report));
     Ok(if report.worst() >= Status::Fail { 1 } else { 0 })

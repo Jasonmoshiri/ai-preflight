@@ -9,6 +9,7 @@ use crate::target::Target;
 use crate::time;
 use crate::tls::{self, Outcome, ServerHello};
 use crate::x509::{self, Cert};
+use crate::{curl, websocket};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,17 +38,31 @@ pub fn run(targets: &[Target], s: &Settings) -> Report {
         _ => Discovery::default(),
     };
     report.notes = discovery.lines.clone();
+    let curl = if targets.iter().any(|t| t.ws.is_some()) {
+        let found = curl::find();
+        report.notes.push(match &found {
+            Some(c) => format!("WebSocket checks use {} ({})", c.path, c.line.split(" (").next().unwrap_or("")),
+            None => format!("WebSocket checks skipped: {}", websocket::NO_CURL),
+        });
+        found
+    } else {
+        None
+    };
     for t in targets {
         let mut paths = Vec::new();
         for route in proxy::routes(&t.host, t.tls, &discovery, &s.proxy) {
             let mut path = PathResult { via: route.label(), note: route.note.clone(), checks: Vec::new() };
-            let stream = match &route.via {
+            let opened = match &route.via {
                 Via::Direct => direct(t, s, &mut path.checks),
-                Via::Proxy(p) => through_proxy(t, p, s, &mut path.checks),
+                Via::Proxy(p) => through_proxy(t, p, s, &mut path.checks).map(|stream| (stream, None)),
             };
-            if let Some(mut stream) = stream {
+            if let Some((mut stream, pin)) = opened {
                 if t.tls {
                     tls_checks(t, &mut stream, s, &mut path.checks);
+                }
+                drop(stream);
+                if let Some(ws) = &t.ws {
+                    path.checks.push(websocket::check(curl.as_ref(), ws, &route.via, pin, s.timeout));
                 }
             }
             paths.push(path);
@@ -143,8 +158,9 @@ pub fn resolve(host: &str, s: &Settings) -> Answer {
     }
 }
 
-/// Name lookup and a TCP connection straight to the target.
-fn direct(t: &Target, s: &Settings, checks: &mut Vec<Check>) -> Option<TcpStream> {
+/// Name lookup and a TCP connection straight to the target. Returns the
+/// connection and the address it reached.
+fn direct(t: &Target, s: &Settings, checks: &mut Vec<Check>) -> Option<(TcpStream, Option<IpAddr>)> {
     let answer = resolve(&t.host, s);
     let ips = lookup_check(t, &answer, s, checks)?;
     match net::connect_any(&ips, t.port, s.timeout) {
@@ -158,7 +174,7 @@ fn direct(t: &Target, s: &Settings, checks: &mut Vec<Check>) -> Option<TcpStream
                     format!("{addr} {why}; programs that try it first wait before falling back"),
                 ));
             }
-            Some(c.stream)
+            Some((c.stream, Some(c.addr.ip())))
         }
         Err(failed) => {
             let detail = failed
