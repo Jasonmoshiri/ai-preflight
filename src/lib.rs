@@ -6,8 +6,11 @@
 pub mod checks;
 pub mod cli;
 pub mod dns;
+pub mod issuers;
 pub mod net;
 pub mod report;
 pub mod target;
 pub mod time;
+pub mod tls;
 pub mod url;
+pub mod x509;

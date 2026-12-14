@@ -10,7 +10,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HELP: &str = "\
 ai-preflight: will AI work on this network?
 
-Checks, for each AI provider: name lookup and connection.
+Checks, for each AI provider: name lookup, connection, whether a box in the
+middle replaces the certificate (TLS inspection), and HTTP/2.
 Prints a report; exits 0 when everything passed, 1 when something needs fixing.
 
 Usage:
@@ -20,6 +21,9 @@ Options:
   --providers LIST   providers to check, comma-separated (default: openai,anthropic,google)
   --target URL       also check this host, e.g. https://gateway.example.com (repeatable)
   --timeout SECS     time limit for each step (default: 8)
+  --trust-issuer NAME
+                     count this certificate issuer as a public CA (repeatable)
+  --save-certs DIR   write the certificates an inspection box presents to DIR, as PEM
   -h, --help         this help
   -V, --version      the version
 ";
@@ -27,7 +31,7 @@ Options:
 pub fn run(args: Vec<String>) -> Result<u8, String> {
     let mut providers: Vec<String> = target::DEFAULT_PROVIDERS.iter().map(|s| s.to_string()).collect();
     let mut extra = Vec::new();
-    let mut timeout = Duration::from_secs(8);
+    let mut settings = Settings::default();
 
     let mut it = split_equals(args).into_iter();
     while let Some(arg) = it.next() {
@@ -42,13 +46,15 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
             }
             "--providers" => providers = list(&value(&mut it, &arg)?),
             "--target" => extra.push(value(&mut it, &arg)?),
-            "--timeout" => timeout = seconds(&value(&mut it, &arg)?)?,
+            "--timeout" => settings.timeout = seconds(&value(&mut it, &arg)?)?,
+            "--trust-issuer" => settings.trusted.push(value(&mut it, &arg)?),
+            "--save-certs" => settings.save_certs = Some(value(&mut it, &arg)?.into()),
             other => return Err(format!("unknown option {other} (see --help)")),
         }
     }
 
     let targets = target::resolve(&providers, &extra)?;
-    let report = checks::run(&targets, &Settings { timeout });
+    let report = checks::run(&targets, &settings);
     print!("{}", report::text(&report));
     Ok(if report.worst() >= Status::Fail { 1 } else { 0 })
 }
