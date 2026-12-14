@@ -146,3 +146,90 @@ pub fn text(r: &Report) -> String {
     }
     out
 }
+
+/// The report as JSON, for scripts and tickets.
+pub fn json(r: &Report) -> String {
+    let mut out = String::from("{\n");
+    out.push_str(&format!("  \"tool\": \"ai-preflight\",\n  \"version\": {},\n", json_string(&r.version)));
+    out.push_str(&format!("  \"os\": {},\n  \"time\": {},\n", json_string(&r.os), json_string(&time::utc_minute(r.started))));
+    out.push_str(&format!("  \"result\": {},\n", json_string(r.worst().word())));
+    out.push_str(&format!("  \"settings\": {},\n", list(&r.notes.iter().map(|n| n.trim().to_string()).collect::<Vec<_>>())));
+    out.push_str("  \"targets\": [");
+    for (i, t) in r.targets.iter().enumerate() {
+        out.push_str(if i == 0 { "\n" } else { ",\n" });
+        out.push_str(&format!(
+            "    {{\"name\": {}, \"host\": {}, \"port\": {}, \"routes\": [",
+            json_string(&t.name),
+            json_string(&t.host),
+            t.port
+        ));
+        for (j, p) in t.paths.iter().enumerate() {
+            out.push_str(if j == 0 { "\n" } else { ",\n" });
+            out.push_str(&format!("      {{\"via\": {}, \"note\": {}, \"checks\": [", json_string(&p.via), json_string(&p.note)));
+            for (k, c) in p.checks.iter().enumerate() {
+                out.push_str(if k == 0 { "\n" } else { ",\n" });
+                out.push_str(&format!(
+                    "        {{\"check\": {}, \"status\": {}, \"code\": {}, \"detail\": {}}}",
+                    json_string(c.name),
+                    json_string(c.status.word()),
+                    json_string(c.code),
+                    json_string(&c.detail)
+                ));
+            }
+            out.push_str("\n      ]}");
+        }
+        out.push_str("\n    ]}");
+    }
+    out.push_str("\n  ],\n");
+    out.push_str(&format!("  \"actions\": {}\n}}\n", list(&r.actions)));
+    out
+}
+
+fn list(items: &[String]) -> String {
+    format!("[{}]", items.iter().map(|s| json_string(s)).collect::<Vec<_>>().join(", "))
+}
+
+pub fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_escapes_and_nests() {
+        let mut r = Report::new();
+        r.notes.push("  HTTPS_PROXY        not set".into());
+        r.targets.push(TargetResult {
+            name: "Lab".into(),
+            host: "lab.test".into(),
+            port: 443,
+            paths: vec![PathResult {
+                via: "direct".into(),
+                note: String::new(),
+                checks: vec![Check::new("certificate", Status::Fail, "tls.swapped", "issued by \"Example\" CA\\x")],
+            }],
+        });
+        r.actions.push("fix it".into());
+        let j = json(&r);
+        assert!(j.contains("\"result\": \"fail\""));
+        assert!(j.contains("\"detail\": \"issued by \\\"Example\\\" CA\\\\x\""));
+        assert!(j.contains("\"settings\": [\"HTTPS_PROXY        not set\"]"));
+        assert!(j.contains("\"actions\": [\"fix it\"]"));
+        assert_eq!(json_string("a\u{1}"), "\"a\\u0001\"");
+    }
+}

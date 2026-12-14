@@ -38,6 +38,7 @@ Options:
   --proxy none       test only the direct route
   --dns IP[:PORT]    ask this DNS server directly instead of the system resolver
   --timeout SECS     time limit for each step (default: 8)
+  --json             print the report as JSON
   --trust-issuer NAME
                      count this certificate issuer as a public CA (repeatable)
   --save-certs DIR   write the certificates an inspection box presents to DIR, as PEM
@@ -50,6 +51,7 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
     let mut extra = Vec::new();
     let mut ws_urls = Vec::new();
     let mut stream_urls = Vec::new();
+    let mut as_json = false;
     if args.first().map(|a| a == "serve").unwrap_or(false) {
         return crate::serve::main(args.into_iter().skip(1).collect());
     }
@@ -71,6 +73,7 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
             "--ws-url" => ws_urls.push(value(&mut it, &arg)?),
             "--stream-url" => stream_urls.push(value(&mut it, &arg)?),
             "--stream" => settings.stream = true,
+            "--json" => as_json = true,
             "--model" => {
                 let v = value(&mut it, &arg)?;
                 let (provider, model) = v.split_once('=').ok_or_else(|| format!("--model takes PROVIDER=MODEL, not {v}"))?;
@@ -98,8 +101,14 @@ pub fn run(args: Vec<String>) -> Result<u8, String> {
     }
 
     let targets = target::resolve(&providers, &extra, &ws_urls, &stream_urls)?;
-    let report = checks::run(&targets, &settings);
-    print!("{}", report::text(&report));
+    let mut report = checks::run(&targets, &settings);
+    let saved = settings.save_certs.as_ref().map(|d| d.display().to_string());
+    report.actions = crate::advice::actions(&report, saved.as_deref());
+    if as_json {
+        print!("{}", report::json(&report));
+    } else {
+        print!("{}", report::text(&report));
+    }
     Ok(if report.worst() >= Status::Fail { 1 } else { 0 })
 }
 

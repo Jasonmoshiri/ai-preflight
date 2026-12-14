@@ -3,6 +3,7 @@
 //! Everything here uses the Rust standard library only, so the program builds
 //! into one file that the customer's IT can run without installing anything.
 
+pub mod advice;
 pub mod checks;
 pub mod cli;
 pub mod curl;
