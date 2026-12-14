@@ -1,0 +1,16 @@
+[package]
+name = "ai-preflight"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Will AI work on this customer's network? Checks name lookup, connections, proxies, TLS inspection, HTTP/2, WebSockets and streaming for AI providers."
+license = "MIT"
+
+# No dependencies on purpose: the customer's IT runs one file and installs nothing.
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
