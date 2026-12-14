@@ -9,7 +9,7 @@ use crate::target::Target;
 use crate::time;
 use crate::tls::{self, Outcome, ServerHello};
 use crate::x509::{self, Cert};
-use crate::{curl, websocket};
+use crate::{curl, stream, websocket};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,11 +23,15 @@ pub struct Settings {
     pub proxy: Choice,
     /// Ask this DNS server instead of the system resolver.
     pub dns: Option<SocketAddr>,
+    /// Time a streamed reply from each provider, with keys from the environment.
+    pub stream: bool,
+    /// Model per provider key, for --stream.
+    pub models: Vec<(String, String)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { timeout: Duration::from_secs(8), trusted: Vec::new(), save_certs: None, proxy: Choice::Discover, dns: None }
+        Settings { timeout: Duration::from_secs(8), trusted: Vec::new(), save_certs: None, proxy: Choice::Discover, dns: None, stream: false, models: Vec::new() }
     }
 }
 
@@ -38,16 +42,21 @@ pub fn run(targets: &[Target], s: &Settings) -> Report {
         _ => Discovery::default(),
     };
     report.notes = discovery.lines.clone();
-    let curl = if targets.iter().any(|t| t.ws.is_some()) {
+    let needs_curl = targets.iter().any(|t| t.ws.is_some() || t.stream_get.is_some() || (s.stream && t.api.is_some()));
+    let curl = if needs_curl {
         let found = curl::find();
         report.notes.push(match &found {
-            Some(c) => format!("WebSocket checks use {} ({})", c.path, c.line.split(" (").next().unwrap_or("")),
-            None => format!("WebSocket checks skipped: {}", websocket::NO_CURL),
+            Some(c) => format!("WebSocket and streaming checks use {} ({})", c.path, c.line.split(" (").next().unwrap_or("")),
+            None => format!("WebSocket and streaming checks skipped: {}", websocket::NO_CURL),
         });
         found
     } else {
         None
     };
+    if !s.stream && targets.iter().all(|t| t.stream_get.is_none()) {
+        report.notes.push("Streaming not timed: add --stream (uses OPENAI_API_KEY and the like) or --stream-url".into());
+    }
+    let stream_timeout = s.timeout.max(Duration::from_secs(30));
     for t in targets {
         let mut paths = Vec::new();
         for route in proxy::routes(&t.host, t.tls, &discovery, &s.proxy) {
@@ -63,6 +72,24 @@ pub fn run(targets: &[Target], s: &Settings) -> Report {
                 drop(stream);
                 if let Some(ws) = &t.ws {
                     path.checks.push(websocket::check(curl.as_ref(), ws, &route.via, pin, s.timeout));
+                }
+                if let Some(url) = &t.stream_get {
+                    path.checks.push(stream::check(curl.as_ref(), &stream::Request::get(url), &route.via, pin, stream_timeout));
+                }
+                if let (true, Some(api)) = (s.stream, t.api) {
+                    path.checks.push(match stream::key_for(api) {
+                        Some(key) => {
+                            let model = s.models.iter().find(|(k, _)| k == &t.key).map(|(_, m)| m.as_str()).unwrap_or(stream::default_model(api));
+                            let req = stream::provider_request(api, &t.host, model, &key);
+                            stream::check(curl.as_ref(), &req, &route.via, pin, stream_timeout)
+                        }
+                        None => Check::new(
+                            "streaming",
+                            Status::Skip,
+                            "stream.nokey",
+                            format!("set {} to time a streamed reply", stream::key_env(api)),
+                        ),
+                    });
                 }
             }
             paths.push(path);
