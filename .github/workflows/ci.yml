@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests and the fake-network lab
+        run: cargo test
+      - name: Release build
+        run: cargo build --release
+      - name: The lab's reports
+        run: cargo run --example lab
+      - name: The program runs
+        run: cargo run --release -- --version
