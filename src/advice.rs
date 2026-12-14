@@ -55,14 +55,20 @@ pub fn actions(r: &Report, save_certs: Option<&str>) -> Vec<String> {
     add(&["proxy.blocked"], &|h| format!("The proxy's policy blocks {h}: ask IT to allow these hosts (AI services are often blocked by category)."));
     add(&["proxy.upstream"], &|h| format!("The proxy could not reach {h} itself: ask IT to check the proxy's own way out."));
     add(&["proxy.unreachable", "proxy.dns", "proxy.nothttp", "proxy.failed"], &|h| format!("The proxy set for {h} can't be used from this machine: check its address."));
-    add(&["tls.cut", "tls.timeout", "tls.alert"], &|h| format!("A firewall filters connections to {h} by name: ask IT to allow these hosts."));
+    add(&["tls.cut", "tls.alert"], &|h| format!("A firewall filters connections to {h} by name: ask IT to allow these hosts."));
+    add(&["tls.timeout"], &|h| format!("Connections to {h} stall after the TLS hello. A firewall that filters by name does this, and so does an overloaded server: run the check again, and if it repeats, ask IT whether these hosts are filtered."));
     add(&["tls.nottls"], &|h| format!("Something answers in plain HTTP where {h} should answer in TLS (a proxy or a sign-in page): sign in to the network or set the proxy."));
     add(&["tls.invalid"], &|h| format!("The certificate shown for {h} has the wrong name or dates: something in the middle may be answering."));
     let saved = match save_certs {
         Some(dir) => format!(" (the chain it presents is saved in {dir})"),
         None => " (rerun with --save-certs DIR to get it)".into(),
     };
-    add(&["tls.swapped", "tls.selfsigned"], &|h| {
+    let shown = match save_certs {
+        Some(dir) => format!(" (the certificate is saved in {dir})"),
+        None => " (rerun with --save-certs DIR to keep its certificate)".into(),
+    };
+    add(&["tls.selfsigned"], &|h| format!("The certificate for {h} is self-signed. If it is your own server, give it a certificate from a public CA, or name its issuer with --trust-issuer. If it is a public service, a box in the middle is answering for it{shown}."));
+    add(&["tls.swapped"], &|h| {
         format!(
             "A TLS inspection box decrypts traffic to {h}. Best: ask IT to exempt these hosts from inspection, which also keeps streaming and WebSockets intact. Otherwise apps that keep their own CA list need the inspection CA{saved}: NODE_EXTRA_CA_CERTS for Node, SSL_CERT_FILE or REQUESTS_CA_BUNDLE for Python."
         )

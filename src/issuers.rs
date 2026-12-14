@@ -137,7 +137,7 @@ pub fn judge(issuer: &Name, trusted: &[String]) -> Verdict {
     let org = issuer.org.clone().unwrap_or_default().to_lowercase();
     let both = format!("{cn} {org}");
     // What the person running the check says wins over the built-in lists.
-    if trusted.iter().any(|t| !t.trim().is_empty() && both.contains(&t.trim().to_lowercase())) {
+    if named_by_user(issuer, trusted) {
         return Verdict::Public;
     }
     for (needle, vendor) in INSPECTION {
@@ -153,6 +153,16 @@ pub fn judge(issuer: &Name, trusted: &[String]) -> Verdict {
     Verdict::Unknown
 }
 
+/// Whether the issuer matches a name given with --trust-issuer.
+pub fn named_by_user(issuer: &Name, trusted: &[String]) -> bool {
+    let both = format!(
+        "{} {}",
+        issuer.cn.clone().unwrap_or_default().to_lowercase(),
+        issuer.org.clone().unwrap_or_default().to_lowercase()
+    );
+    trusted.iter().any(|t| !t.trim().is_empty() && both.contains(&t.trim().to_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +173,15 @@ mod tests {
             org: (!org.is_empty()).then(|| org.to_string()),
             raw: Vec::new(),
         }
+    }
+
+    #[test]
+    fn names_given_by_the_user_are_matched_on_either_field() {
+        let n = name("Example Corp Root CA", "Example Corp");
+        assert!(named_by_user(&n, &["example corp root".into()]));
+        assert!(named_by_user(&n, &["  Example Corp ".into()]));
+        assert!(!named_by_user(&n, &["".into(), "Contoso".into()]));
+        assert!(!named_by_user(&n, &[]));
     }
 
     #[test]

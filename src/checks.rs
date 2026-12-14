@@ -268,7 +268,8 @@ fn lookup_check(t: &Target, answer: &Answer, s: &Settings, checks: &mut Vec<Chec
 }
 
 /// Sends a TLS hello over `stream` and judges what comes back.
-/// Returns true when a box in the middle replaced the certificate.
+/// Returns true when a box in the middle surely replaced the certificate
+/// (a self-signed one could also be the server's own, so it doesn't count).
 pub fn tls_checks(t: &Target, stream: &mut TcpStream, s: &Settings, checks: &mut Vec<Check>) -> bool {
     let _ = stream.set_read_timeout(Some(s.timeout));
     let _ = stream.set_write_timeout(Some(s.timeout));
@@ -349,7 +350,8 @@ fn certificate_check(t: &Target, hello: &ServerHello, s: &Settings, checks: &mut
         problems.push(format!("not valid until {}", day(start)));
     }
     let issuer = leaf.issuer.show();
-    if leaf.self_signed() {
+    let named = issuers::named_by_user(&leaf.issuer, &s.trusted);
+    if leaf.self_signed() && !named {
         let saved = save_chain(t, hello, s);
         checks.push(Check::new(
             "certificate",
@@ -357,14 +359,15 @@ fn certificate_check(t: &Target, hello: &ServerHello, s: &Settings, checks: &mut
             "tls.selfsigned",
             format!("self-signed by {issuer}: a box in the middle, or a server not set up for public use{saved}"),
         ));
-        return true;
+        return false;
     }
     let verdict = issuers::judge(&leaf.issuer, &s.trusted);
     let until = leaf.not_after.map(|e| format!(", valid until {}", day(e))).unwrap_or_default();
     match verdict {
         Verdict::Public if problems.is_empty() => {
             let whose = if t.builtin { "the provider's own" } else { "the server's own" };
-            checks.push(Check::new("certificate", Status::Ok, "tls.public", format!("{whose}: issued by {issuer}, a public CA{until}")));
+            let kind = if named { "which you named with --trust-issuer" } else { "a public CA" };
+            checks.push(Check::new("certificate", Status::Ok, "tls.public", format!("{whose}: issued by {issuer}, {kind}{until}")));
             false
         }
         Verdict::Public => {
