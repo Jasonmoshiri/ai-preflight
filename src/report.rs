@@ -120,8 +120,8 @@ pub fn text(r: &Report) -> String {
         out.push_str(&format!("{note}\n"));
     }
     for t in &r.targets {
-        if t.name == t.host {
-            out.push_str(&format!("\n{}:{}\n", t.host, t.port));
+        if t.name.contains("://") {
+            out.push_str(&format!("\n{}\n", t.name));
         } else {
             out.push_str(&format!("\n{} ({}:{})\n", t.name, t.host, t.port));
         }

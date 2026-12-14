@@ -363,7 +363,8 @@ fn certificate_check(t: &Target, hello: &ServerHello, s: &Settings, checks: &mut
     let until = leaf.not_after.map(|e| format!(", valid until {}", day(e))).unwrap_or_default();
     match verdict {
         Verdict::Public if problems.is_empty() => {
-            checks.push(Check::new("certificate", Status::Ok, "tls.public", format!("the provider's own: issued by {issuer}, a public CA{until}")));
+            let whose = if t.builtin { "the provider's own" } else { "the server's own" };
+            checks.push(Check::new("certificate", Status::Ok, "tls.public", format!("{whose}: issued by {issuer}, a public CA{until}")));
             false
         }
         Verdict::Public => {

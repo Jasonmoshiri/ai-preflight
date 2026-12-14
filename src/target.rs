@@ -139,7 +139,7 @@ fn custom(out: &mut Vec<Target>, url: &Url) -> usize {
     }
     out.push(Target {
         key: url.host.clone(),
-        name: url.host.clone(),
+        name: format!("{}://{}", if tls { "https" } else { "http" }, url.authority()),
         host: url.host.clone(),
         port: url.port,
         tls,
